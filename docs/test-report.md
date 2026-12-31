@@ -23,7 +23,8 @@ npm run verify           # test + build + e2e 一键验收
 | 类型检查 | `tsc --noEmit` | ✅ 通过 | 源码 + 单元测试 + Vite 配置严格类型 |
 | 配置自检 | `scripts/check-data.ts` | ✅ 50 关 0 问题 | 卡组/卡槽/必选/推荐、波次预算、僵尸 id 与行号、引导僵尸、教学文案、机制答案位、解谜配置 |
 | 单元/集成 | Vitest（5 个文件 108 项） | ✅ 108/108 | 配置表、核心机制、四类模式规则、存档迁移、50 关可通、迷你/解谜可通、无尽 8 种子 30 波 |
-| 端到端 | Playwright（Chromium/Firefox/WebKit 桌面 + Android Chrome/iPhone WebKit 移动端） | ✅ 263/263 | 加载、子路径、404 兜底、主流程、暂停/失焦/重开、结算写档、刷新恢复、设置/语言/导出导入/清档、迷你/解谜、无尽续玩、移动端触屏 |
+| 端到端 | Playwright（Chromium/Firefox/WebKit 桌面 + Android Chrome/iPhone WebKit 移动端） | ✅ 269/269 | 加载、子路径、404 兜底、主流程、暂停/失焦/重开、结算写档、刷新恢复、`#/play` 刷新与未知 hash 兜底、设置/语言/导出导入/清档、迷你/解谜、无尽续玩、移动端触屏 |
+| 线上站点 | GitHub Pages 实际部署地址（Chromium 桌面 + 移动仿真） | ✅ 34/34 | 线上资源 200、`./assets/` 相对路径、战中刷新回主菜单、深层路径 404 兜底无额外资源 404、触屏选卡/种植/暂停/继续 |
 
 ## 2. 单元/集成测试（Vitest）
 
@@ -168,6 +169,11 @@ avg=87.8 min=87
 | iPhone Safari（WebKit，触屏） | 同上 | ✅ 全通过 |
 
 所有浏览器流程均要求：控制台 error = 0、`pageerror` = 0、失败请求 = 0、HTTP ≥400 = 0。
+
+**线上部署验收**：推送后 GitHub Actions `Deploy to GitHub Pages` 成功完成，对 `https://buleblueqwq.github.io/ZWDZJS/` 实测 34 项全部通过（见上表）。线上验收额外发现并修复了两个本地 E2E 未覆盖的问题，随后均补了回归用例并重新部署验证：
+
+1. 战斗中刷新（首次加载 hash 为 `#/play` 且无战斗上下文）或首次加载未知 hash 时会停在加载界面：`replace()` 内部再次调用 `onRoute()` 被 loading 守卫拦截，且 `replaceState` 不触发 `hashchange`；现已让 `replace()` 在 loading 阶段跳过守卫。
+2. 深层未知路径的 `404.html` 原先是注入脚本的 `index.html`，浏览器预加载扫描器会先按深层目录请求 `./assets/*` 造成额外 404；现改为不引用任何外部资源的极简跳转页。
 
 ## 7. 已知限制与未覆盖项
 
