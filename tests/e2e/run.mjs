@@ -79,7 +79,7 @@ function startServer() {
         fs.createReadStream(file).pipe(res);
         return;
       }
-      // GitHub Pages 行为：未知路径返回 404 状态码 + 404.html 内容（本项目 404.html 与 index.html 相同）
+      // GitHub Pages 行为：未知路径返回 404 状态码 + 404.html 内容（本项目 404.html 为不引用任何资源的极简跳转页）
       const fb = path.join(DIST, '404.html');
       if (fs.existsSync(fb)) {
         res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -243,7 +243,7 @@ async function staticChecks(origin, base) {
 
   const deep = await fetch(`${base}deep/unknown/path`);
   const deepText = await deep.text();
-  check('未知深层路径返回 404 状态 + 可运行的 404.html 兜底', deep.status === 404 && /<div id="app">/.test(deepText), `status=${deep.status}`);
+  check('未知深层路径返回 404 状态 + 极简跳转兜底页（不引用外部资源）', deep.status === 404 && /location\.replace/.test(deepText) && !/\.\/assets\//.test(deepText), `status=${deep.status}`);
   const fb = await fetch(`${base}404.html`);
   check('404.html 存在于站点根目录', fb.status === 200);
 
@@ -767,7 +767,7 @@ async function main() {
     const resp = await page.goto(`${base}deep/unknown/path`, { waitUntil: 'load' });
     await waitMenu(page);
     check('直接访问未知深层路径仍渲染主菜单（不白屏）', (await page.locator('.menu-btns .btn').count()) >= 6, `status=${resp?.status()}`);
-    check('深层兜底页面无脚本异常', errs.every((e) => !e.startsWith('pageerror')), errs.join(' | '));
+    check('深层兜底只产生初始文档 404，无额外资源 404 或脚本异常', errs.length === 0, errs.join(' | '));
     await ctx.close();
     await b.close();
   }

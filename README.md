@@ -102,7 +102,7 @@ npm run verify      # test + build + e2e 一键验收
 
 **子路径适配**：`vite.config.ts` 使用相对 `base: './'`，`index.html` 中资源为 `./assets/...`，**不硬编码 `/assets/` 或仓库名**，因此在 `/ZWDZJS/` 项目站点与用户站点根路径下都能正确加载；大小写敏感（Linux 构建，所有 import 与资源名大小写一致）。
 
-**刷新与 404 兜底**：游戏使用 hash 路由（`#/adventure`、`#/settings`、`#/play` 等），刷新 `https://<用户名>.github.io/ZWDZJS/#/adventure` 只会请求 `/ZWDZJS/`，不会 404、不会白屏。构建时额外生成 `dist/404.html`（内嵌脚本把深层未知路径重定向回站点根的 hash 入口），配合 `public/.nojekyll` 保证 Pages 直接托管静态产物。
+**刷新与 404 兜底**：游戏使用 hash 路由（`#/adventure`、`#/settings`、`#/play` 等），刷新 `https://<用户名>.github.io/ZWDZJS/#/adventure` 只会请求 `/ZWDZJS/`，不会 404、不会白屏。构建时额外生成 `dist/404.html`（一个不引用任何外部资源的极简跳转页，内嵌脚本把深层未知路径重定向回站点根的 hash 入口，因此深层路径不会产生额外的资源 404），配合 `public/.nojekyll` 保证 Pages 直接托管静态产物。
 
 ---
 
