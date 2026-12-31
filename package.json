@@ -1,0 +1,31 @@
+{
+  "name": "zwdzjs",
+  "version": "1.0.0",
+  "private": true,
+  "description": "庭院守卫战：原创同人非商业的植物大战僵尸风格纯静态网页游戏（TypeScript + Canvas + Vite）",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "node tests/e2e/run.mjs",
+    "check:data": "vite-node scripts/check-data.ts",
+    "sim": "vite-node scripts/sim.ts",
+    "sim:endless": "vite-node scripts/endless-stability.ts",
+    "verify": "npm run test && npm run build && npm run test:e2e"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "playwright": "^1.66.1",
+    "typescript": "^5.9.3",
+    "vite": "^6.4.6",
+    "vitest": "^3.2.7"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
