@@ -418,6 +418,20 @@ async function adventureSuite(browser, base, label, screenshots) {
   check('刷新后 hash 路由恢复选关界面且不白屏', st.screen === 'levels' && (await page.locator('.lvl').count()) === 50);
   check('刷新后存档保留：解锁 2、已通关 [1]', st.save.adventure.unlocked === 2 && JSON.stringify(st.save.adventure.cleared) === '[1]');
 
+  // 首次加载兜底：没有战斗上下文的 #/play 与未知 hash 不应停在加载界面
+  await page.goto(`${base}#/play`, { waitUntil: 'load' });
+  await sleep(120);
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('.menu-btns [data-nav="#/adventure"]', { timeout: 20000 });
+  st = await getState(page);
+  check('在 #/play 刷新（无战斗上下文）自动回到主菜单，不停在加载界面', st.screen === 'menu' && (await page.locator('.menu-btns .btn').count()) >= 6 && (st.hash === '#/' || st.hash === ''), `screen=${st.screen} hash=${st.hash}`);
+  await page.goto(`${base}#/no-such-route`, { waitUntil: 'load' });
+  await sleep(120);
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('.menu-btns [data-nav="#/adventure"]', { timeout: 20000 });
+  st = await getState(page);
+  check('首次加载未知 hash 自动回到主菜单', st.screen === 'menu' && (st.hash === '#/' || st.hash === ''), `screen=${st.screen} hash=${st.hash}`);
+
   check('主流程无控制台错误/页面异常/404', errors.length === 0, errors.join(' | '));
   const state = await context.storageState();
   await context.close();

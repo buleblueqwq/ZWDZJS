@@ -248,7 +248,8 @@ export class App {
     } catch {
       location.hash = hash;
     }
-    this.onRoute();
+    // replaceState 不会触发 hashchange；首次加载仍在 loading 屏时需跳过守卫，否则会停在加载界面
+    this.onRoute(this.screen === 'loading');
   }
 
   private onRoute(skipBattleGuard = false): void {
