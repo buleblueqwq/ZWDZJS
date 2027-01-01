@@ -15,6 +15,8 @@ import { PLANT_BY_ID } from '../data/plants';
 import { ZOMBIE_BY_ID } from '../data/zombies';
 import { getLang } from '../ui/i18n';
 import { getArmorSprite, getPlantSprite, getZombieSprite } from './assets';
+import { buildBackgroundImage } from './background';
+import { PAL } from './palette';
 import { ARMOR_SPRITE_H, ARMOR_SPRITE_W, PLANT_SPRITE_H, PLANT_SPRITE_W, ZOMBIE_SPRITE_H, ZOMBIE_SPRITE_W } from './sprites';
 
 export interface Particle {
@@ -65,28 +67,12 @@ function rrPath(g: CanvasRenderingContext2D, x: number, y: number, w: number, h:
   g.closePath();
 }
 
-interface ScenePalette {
-  skyTop: string;
-  skyBottom: string;
-  lawnA: string;
-  lawnB: string;
-  margin: string;
-  grid: string;
-  house: string;
-  houseDark: string;
-  roofEdge: string;
-  night: boolean;
-  roof: boolean;
-  water?: [string, string];
+function ellPath(g: CanvasRenderingContext2D, x: number, y: number, rx: number, ry: number, rot: number, fill: string): void {
+  g.beginPath();
+  g.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2);
+  g.fillStyle = fill;
+  g.fill();
 }
-
-const PALETTES: Record<SceneType, ScenePalette> = {
-  day: { skyTop: '#7cc4ec', skyBottom: '#d6efff', lawnA: '#7cbb4c', lawnB: '#6eab41', margin: '#5f9c38', grid: 'rgba(40,80,20,0.16)', house: '#ead8b4', houseDark: '#b89a6a', roofEdge: '#a8553a', night: false, roof: false },
-  night: { skyTop: '#0e1830', skyBottom: '#2a3f5e', lawnA: '#3d6a51', lawnB: '#356049', margin: '#2b523d', grid: 'rgba(10,25,15,0.28)', house: '#8d91a8', houseDark: '#5f627a', roofEdge: '#4a3a52', night: true, roof: false },
-  pool: { skyTop: '#8bd2f2', skyBottom: '#e0f5ff', lawnA: '#7cbb4c', lawnB: '#6eab41', margin: '#5f9c38', grid: 'rgba(40,80,20,0.16)', house: '#ead8b4', houseDark: '#b89a6a', roofEdge: '#a8553a', night: false, roof: false, water: ['#3f9fd0', '#4fb4e2'] },
-  fog: { skyTop: '#1f2f37', skyBottom: '#37505a', lawnA: '#4b6c59', lawnB: '#42624f', margin: '#385646', grid: 'rgba(10,25,20,0.25)', house: '#9aa2a0', houseDark: '#666f6e', roofEdge: '#474f52', night: true, roof: false },
-  roof: { skyTop: '#f0a55e', skyBottom: '#ffe2ae', lawnA: '#b06a3c', lawnB: '#a25f34', margin: '#8e5530', grid: 'rgba(60,25,10,0.25)', house: '#e2c9a0', houseDark: '#a98a62', roofEdge: '#7a3f2a', night: false, roof: true },
-};
 
 export class Renderer {
   readonly canvas: HTMLCanvasElement;
@@ -99,6 +85,12 @@ export class Renderer {
   private bgKey = '';
   private fogCanvas: HTMLCanvasElement | null = null;
   private fogCtx: CanvasRenderingContext2D | null = null;
+
+  // 纯视觉状态（不参与逻辑）：受击白闪、死亡淡出、命中火花
+  private zPrev = new Map<number, { x: number; y: number; type: string; hp: number; armor: number; cellH: number }>();
+  private zFlash = new Map<number, number>();
+  private zDying: { type: string; x: number; y: number; cellH: number; t0: number }[] = [];
+  private zSparks: { x: number; y: number; t0: number; seed: number }[] = [];
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -179,9 +171,12 @@ export class Renderer {
     // 陶罐
     for (const v of engine.vases) this.drawVase(g, v, uiTime);
 
-    // 僵尸：按行、x 排序
+    // 僵尸：按行、x 排序；先处理受击/死亡等纯视觉反馈
+    this.updateCombatFx(engine, uiTime);
+    this.drawDyingZombies(g, uiTime);
     const zombies = engine.zombies.filter((z) => !z.dead).sort((a, b) => a.row - b.row || a.x - b.x);
     for (const z of zombies) this.drawZombie(g, engine, z, f.alpha, uiTime);
+    this.drawHitSparks(g, uiTime);
 
     // 敌方投掷物 / 抛物线 / 弹道
     for (const e of engine.enemyShots) this.drawEnemyShot(g, e, f.alpha);
@@ -213,267 +208,7 @@ export class Renderer {
   // -------------------------------------------------------------------------
 
   private buildBackground(scene: SceneType, level: LevelDef): HTMLCanvasElement {
-    const c = document.createElement('canvas');
-    c.width = LOGICAL_W;
-    c.height = LOGICAL_H;
-    const g = c.getContext('2d');
-    if (!g) return c;
-    const pal = PALETTES[scene];
-    const rows = rowsOf(scene);
-    const cellH = rows === 6 ? 90 : 108;
-    const boardBottom = BOARD_Y + rows * cellH;
-
-    // 天空
-    const sky = g.createLinearGradient(0, 0, 0, BOARD_Y + 40);
-    sky.addColorStop(0, pal.skyTop);
-    sky.addColorStop(1, pal.skyBottom);
-    g.fillStyle = sky;
-    g.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
-
-    // 天体
-    if (pal.night) {
-      g.fillStyle = 'rgba(255,255,255,0.75)';
-      for (let i = 0; i < 46; i++) {
-        const sx = (i * 197.3) % LOGICAL_W;
-        const sy = (i * 73.7) % 115;
-        const r = 0.8 + ((i * 31) % 5) * 0.3;
-        g.globalAlpha = 0.3 + ((i * 17) % 6) * 0.1;
-        g.beginPath();
-        g.arc(sx, sy, r, 0, Math.PI * 2);
-        g.fill();
-      }
-      g.globalAlpha = 1;
-      g.fillStyle = scene === 'fog' ? 'rgba(220,230,235,0.35)' : '#f4f0d0';
-      g.beginPath();
-      g.arc(1120, 66, 34, 0, Math.PI * 2);
-      g.fill();
-      g.fillStyle = pal.skyTop;
-      g.beginPath();
-      g.arc(1106, 58, 30, 0, Math.PI * 2);
-      g.fill();
-    } else {
-      const sun = g.createRadialGradient(1120, 58, 6, 1120, 58, 90);
-      sun.addColorStop(0, 'rgba(255,244,180,0.95)');
-      sun.addColorStop(0.35, 'rgba(255,226,120,0.55)');
-      sun.addColorStop(1, 'rgba(255,226,120,0)');
-      g.fillStyle = sun;
-      g.fillRect(1000, 0, 240, 160);
-    }
-
-    // 远景树篱
-    g.fillStyle = pal.night ? 'rgba(20,40,40,0.85)' : 'rgba(46,96,44,0.9)';
-    g.beginPath();
-    g.moveTo(0, 128);
-    for (let x = 0; x <= LOGICAL_W; x += 32) {
-      g.lineTo(x, 110 + Math.sin(x * 0.031) * 8 + Math.cos(x * 0.013) * 5);
-    }
-    g.lineTo(LOGICAL_W, 140);
-    g.lineTo(0, 140);
-    g.closePath();
-    g.fill();
-
-    // 地面底色
-    g.fillStyle = pal.margin;
-    g.fillRect(0, BOARD_Y - 8, LOGICAL_W, LOGICAL_H - BOARD_Y + 8);
-
-    // 草坪格子（列 0..8），以及右侧延伸区
-    const totalColsRight = 12;
-    for (let r = 0; r < rows; r++) {
-      const y0 = BOARD_Y + r * cellH;
-      for (let c = 0; c < totalColsRight; c++) {
-        const x0 = BOARD_X + c * CELL_W;
-        if (x0 > LOGICAL_W) break;
-        const w = Math.min(CELL_W, LOGICAL_W - x0);
-        const alt = (r + c) % 2 === 0;
-        if (pal.water && r >= 2 && r <= 3) {
-          const wg = g.createLinearGradient(0, y0, 0, y0 + cellH);
-          wg.addColorStop(0, alt ? pal.water[1] : pal.water[0]);
-          wg.addColorStop(1, alt ? pal.water[0] : pal.water[1]);
-          g.fillStyle = wg;
-          g.fillRect(x0, y0, w, cellH);
-          // 水波
-          g.strokeStyle = 'rgba(255,255,255,0.22)';
-          g.lineWidth = 2;
-          for (let k = 0; k < 2; k++) {
-            const wy = y0 + 22 + k * 34 + ((r + c) % 3) * 6;
-            g.beginPath();
-            g.moveTo(x0 + 10, wy);
-            g.quadraticCurveTo(x0 + 30, wy - 6, x0 + 50, wy);
-            g.quadraticCurveTo(x0 + 70, wy + 6, x0 + 88, wy);
-            g.stroke();
-          }
-        } else {
-          g.fillStyle = alt ? pal.lawnA : pal.lawnB;
-          g.fillRect(x0, y0, w, cellH);
-          // 草叶细节
-          g.strokeStyle = 'rgba(255,255,255,0.06)';
-          g.lineWidth = 1.5;
-          for (let k = 0; k < 5; k++) {
-            const gx = x0 + 10 + ((c * 37 + r * 53 + k * 71) % 80);
-            const gy = y0 + 14 + ((c * 19 + r * 29 + k * 43) % (cellH - 26));
-            g.beginPath();
-            g.moveTo(gx, gy);
-            g.lineTo(gx + 2, gy - 6);
-            g.stroke();
-          }
-        }
-      }
-      // 行分隔线
-      g.strokeStyle = pal.grid;
-      g.lineWidth = 1.5;
-      g.beginPath();
-      g.moveTo(0, y0);
-      g.lineTo(LOGICAL_W, y0);
-      g.stroke();
-    }
-    // 列分隔线（仅棋盘区）
-    g.strokeStyle = pal.grid;
-    g.lineWidth = 1;
-    for (let c = 0; c <= COLS; c++) {
-      const x = BOARD_X + c * CELL_W;
-      g.beginPath();
-      g.moveTo(x, BOARD_Y);
-      g.lineTo(x, boardBottom);
-      g.stroke();
-    }
-
-    // 泳池池沿
-    if (pal.water) {
-      const py0 = BOARD_Y + 2 * cellH;
-      const py1 = BOARD_Y + 4 * cellH;
-      g.strokeStyle = '#e8e0cc';
-      g.lineWidth = 8;
-      g.strokeRect(BOARD_X - 4, py0 - 4, BOARD_W + 8, py1 - py0 + 8);
-      g.strokeStyle = 'rgba(120,110,90,0.5)';
-      g.lineWidth = 2;
-      g.strokeRect(BOARD_X - 8, py0 - 8, BOARD_W + 16, py1 - py0 + 16);
-    }
-
-    // 屋顶：瓦片纹理
-    if (pal.roof) {
-      for (let r = 0; r < rows; r++) {
-        const y0 = BOARD_Y + r * cellH;
-        g.fillStyle = 'rgba(255,220,170,0.06)';
-        g.fillRect(0, y0, LOGICAL_W, 2);
-        for (let c = 0; c < totalColsRight; c++) {
-          const x0 = BOARD_X + c * CELL_W;
-          const off = (r % 2) * 24;
-          g.strokeStyle = 'rgba(70,30,12,0.35)';
-          g.lineWidth = 2;
-          g.beginPath();
-          g.moveTo(x0 + off, y0);
-          g.lineTo(x0 + off, y0 + cellH);
-          g.stroke();
-          g.beginPath();
-          g.arc(x0 + off + 24, y0 + cellH * 0.55, 24, Math.PI * 1.05, Math.PI * 1.95);
-          g.stroke();
-        }
-      }
-      // 屋脊高光
-      const ridge = g.createLinearGradient(0, BOARD_Y, 0, BOARD_Y + 30);
-      ridge.addColorStop(0, 'rgba(255,220,170,0.35)');
-      ridge.addColorStop(1, 'rgba(255,220,170,0)');
-      g.fillStyle = ridge;
-      g.fillRect(0, BOARD_Y, LOGICAL_W, 30);
-    }
-
-    // 右侧街道 / 边缘
-    if (!pal.water) {
-      g.fillStyle = pal.night ? 'rgba(15,25,25,0.45)' : 'rgba(50,70,35,0.35)';
-      g.fillRect(LOGICAL_W - 40, BOARD_Y, 40, LOGICAL_H - BOARD_Y);
-    }
-
-    // 左侧房屋
-    const hw = 150;
-    const wall = g.createLinearGradient(0, 0, hw, 0);
-    wall.addColorStop(0, pal.houseDark);
-    wall.addColorStop(0.35, pal.house);
-    wall.addColorStop(1, pal.houseDark);
-    g.fillStyle = wall;
-    g.fillRect(0, 70, hw - 6, LOGICAL_H - 70);
-    // 砖缝
-    g.strokeStyle = 'rgba(90,70,50,0.18)';
-    g.lineWidth = 1.5;
-    for (let y = 96; y < LOGICAL_H; y += 26) {
-      g.beginPath();
-      g.moveTo(0, y);
-      g.lineTo(hw - 6, y);
-      g.stroke();
-      for (let x = (y / 26) % 2 === 0 ? 18 : 40; x < hw - 10; x += 44) {
-        g.beginPath();
-        g.moveTo(x, y);
-        g.lineTo(x, y + 26);
-        g.stroke();
-      }
-    }
-    // 屋檐
-    g.fillStyle = pal.roofEdge;
-    g.beginPath();
-    g.moveTo(0, 58);
-    g.lineTo(hw + 6, 58);
-    g.lineTo(hw - 8, 90);
-    g.lineTo(0, 90);
-    g.closePath();
-    g.fill();
-    g.fillStyle = 'rgba(0,0,0,0.18)';
-    g.fillRect(0, 86, hw - 6, 8);
-    // 窗户
-    const win = g.createLinearGradient(0, 180, 0, 270);
-    win.addColorStop(0, pal.night ? '#f6e08a' : '#9ad4f2');
-    win.addColorStop(1, pal.night ? '#d8a84a' : '#6fb6e0');
-    g.fillStyle = win;
-    g.fillRect(26, 170, 84, 92);
-    g.strokeStyle = '#5a3f2a';
-    g.lineWidth = 6;
-    g.strokeRect(26, 170, 84, 92);
-    g.lineWidth = 4;
-    g.beginPath();
-    g.moveTo(68, 170);
-    g.lineTo(68, 262);
-    g.moveTo(26, 216);
-    g.lineTo(110, 216);
-    g.stroke();
-    // 门
-    g.fillStyle = '#6f4528';
-    rrPath(g, 34, 470, 84, 190, 10);
-    g.fill();
-    g.strokeStyle = '#3a2212';
-    g.lineWidth = 5;
-    g.stroke();
-    g.fillStyle = '#5a3620';
-    rrPath(g, 44, 484, 28, 76, 5);
-    g.fill();
-    rrPath(g, 80, 484, 28, 76, 5);
-    g.fill();
-    g.fillStyle = '#e8c24a';
-    g.beginPath();
-    g.arc(104, 578, 6, 0, Math.PI * 2);
-    g.fill();
-    // 门垫
-    g.fillStyle = 'rgba(120,80,50,0.55)';
-    rrPath(g, 30, 660, 94, 22, 6);
-    g.fill();
-    // 墙体与草坪交界的阴影
-    const wallShadow = g.createLinearGradient(hw - 6, 0, hw + 26, 0);
-    wallShadow.addColorStop(0, 'rgba(0,0,0,0.28)');
-    wallShadow.addColorStop(1, 'rgba(0,0,0,0)');
-    g.fillStyle = wallShadow;
-    g.fillRect(hw - 6, BOARD_Y - 8, 32, LOGICAL_H - BOARD_Y + 8);
-
-    // 底部阴影
-    const bottom = g.createLinearGradient(0, LOGICAL_H - 70, 0, LOGICAL_H);
-    bottom.addColorStop(0, 'rgba(0,0,0,0)');
-    bottom.addColorStop(1, 'rgba(0,0,0,0.26)');
-    g.fillStyle = bottom;
-    g.fillRect(0, LOGICAL_H - 70, LOGICAL_W, 70);
-
-    // 夜晚 / 迷雾整体色调
-    if (pal.night) {
-      g.fillStyle = scene === 'fog' ? 'rgba(30,50,55,0.22)' : 'rgba(20,35,70,0.18)';
-      g.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
-    }
-    void level;
-    return c;
+    return buildBackgroundImage(scene, level);
   }
 
   // -------------------------------------------------------------------------
@@ -560,12 +295,12 @@ export class Renderer {
     g.stroke();
     // 车身
     const body = g.createLinearGradient(0, -16, 0, 14);
-    body.addColorStop(0, '#e05a4a');
-    body.addColorStop(1, '#a83028');
+    body.addColorStop(0, '#E0563A');
+    body.addColorStop(1, '#A8320F');
     g.fillStyle = body;
     rrPath(g, -24, -16 + vib, 44, 28, 9);
     g.fill();
-    g.strokeStyle = '#5a1610';
+    g.strokeStyle = PAL.ink;
     g.lineWidth = 2.5;
     g.stroke();
     // 引擎
@@ -587,7 +322,7 @@ export class Renderer {
       g.fillStyle = '#232326';
     }
     // 前铲
-    g.fillStyle = '#9aa0a8';
+    g.fillStyle = PAL.metal;
     g.beginPath();
     g.moveTo(18, -14 + vib);
     g.lineTo(32, -6 + vib);
@@ -653,6 +388,86 @@ export class Renderer {
   }
 
   // -------------------------------------------------------------------------
+  // 纯视觉战斗反馈：受击白闪、死亡淡出、命中火花
+  // -------------------------------------------------------------------------
+
+  private updateCombatFx(engine: GameEngine, t: number): void {
+    const alive = new Set<number>();
+    for (const z of engine.zombies) {
+      if (z.dead) continue;
+      alive.add(z.uid);
+      const prev = this.zPrev.get(z.uid);
+      if (prev) {
+        if (z.hp + z.armor < prev.hp + prev.armor - 0.5) {
+          this.zFlash.set(z.uid, t + 0.09);
+          if (this.zSparks.length > 48) this.zSparks.shift();
+          this.zSparks.push({ x: prev.x - 14, y: prev.y - prev.cellH * 0.3, t0: t, seed: (z.uid * 7 + Math.floor(t * 60) * 13) % 97 });
+        }
+        prev.x = z.x;
+        prev.y = z.y;
+        prev.hp = z.hp;
+        prev.armor = z.armor;
+        prev.cellH = engine.cellH;
+      } else {
+        this.zPrev.set(z.uid, { x: z.x, y: z.y, type: z.type, hp: z.hp, armor: z.armor, cellH: engine.cellH });
+      }
+    }
+    for (const [uid, prev] of [...this.zPrev]) {
+      if (alive.has(uid)) continue;
+      this.zPrev.delete(uid);
+      this.zFlash.delete(uid);
+      if (prev.type === 'zomboni') continue;
+      if (this.zDying.length > 48) this.zDying.shift();
+      this.zDying.push({ type: prev.type, x: prev.x, y: prev.y, cellH: prev.cellH, t0: t });
+    }
+    if (this.zDying.length) this.zDying = this.zDying.filter((d) => t - d.t0 < 0.26);
+    if (this.zSparks.length) this.zSparks = this.zSparks.filter((s) => t - s.t0 < 0.14);
+  }
+
+  /** 僵尸死亡：倒地 + 淡出（纯视觉鬼影，不改逻辑） */
+  private drawDyingZombies(g: CanvasRenderingContext2D, t: number): void {
+    for (const d of this.zDying) {
+      const k = clamp((t - d.t0) / 0.26, 0, 1);
+      const def = ZOMBIE_BY_ID[d.type];
+      const sprite = getZombieSprite(d.type);
+      if (!sprite) continue;
+      const giant = !!def?.giant;
+      const imp = !!def?.imp;
+      let h = d.cellH * 0.96;
+      if (giant) h = d.cellH * 1.72;
+      if (imp) h = d.cellH * 0.64;
+      if (d.type === 'catapult') h = d.cellH * 1.02;
+      const w = h * (ZOMBIE_SPRITE_W / ZOMBIE_SPRITE_H);
+      const bottom = d.y + d.cellH * 0.36;
+      g.save();
+      g.globalAlpha = (1 - k) * 0.85;
+      g.translate(d.x, bottom + k * 8);
+      g.rotate(-k * 0.95);
+      g.drawImage(sprite, -w * (34 / ZOMBIE_SPRITE_W), -h, w, h);
+      g.restore();
+    }
+  }
+
+  /** 命中火花：3~5 个白绿小圆点向外扩散（120ms） */
+  private drawHitSparks(g: CanvasRenderingContext2D, t: number): void {
+    for (const s of this.zSparks) {
+      const k = clamp((t - s.t0) / 0.14, 0, 1);
+      if (t < s.t0) continue;
+      g.save();
+      g.globalAlpha = 1 - k;
+      for (let i = 0; i < 4; i++) {
+        const a = (i / 4) * Math.PI * 2 + s.seed * 0.13;
+        const dist = 5 + k * 17;
+        g.fillStyle = i % 2 === 0 ? '#F2FBE0' : '#B6E06A';
+        g.beginPath();
+        g.arc(s.x + Math.cos(a) * dist, s.y + Math.sin(a) * dist - k * 5, 2.8 * (1 - k * 0.55), 0, Math.PI * 2);
+        g.fill();
+      }
+      g.restore();
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // 植物
   // -------------------------------------------------------------------------
 
@@ -691,6 +506,25 @@ export class Renderer {
     if (p.chew && p.chew > 0) {
       const k = Math.sin(uiTime * 16) * 0.05;
       scaleY *= 1 + k;
+    }
+    // 种植弹跳：0.8 → 1.1 → 1.0（180ms）
+    if (p.age >= 0 && p.age < 0.18) {
+      const k = clamp(p.age / 0.18, 0, 1);
+      const pop = k < 0.45 ? 0.8 + 0.3 * (k / 0.45) : 1.1 - 0.1 * ((k - 0.45) / 0.55);
+      scaleX *= pop;
+      scaleY *= pop;
+    }
+
+    // 脚底椭圆阴影（单独绘制、不随摇摆旋转，不烘焙进贴图）
+    {
+      const fade = p.fade !== undefined && p.fade > 0 ? clamp(1 - p.fade, 0.3, 1) : 1;
+      g.save();
+      g.globalAlpha = 0.95 * fade;
+      g.fillStyle = PAL.shadow;
+      g.beginPath();
+      g.ellipse(p.x + xOff, bottom + yOff - 1, w * (isFlat ? 0.43 : 0.33), Math.max(5, cellH * 0.066), 0, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
     }
 
     g.save();
@@ -847,13 +681,17 @@ export class Renderer {
     const sway = Math.sin(z.anim * 6 + z.uid) * 0.035 + eatingWobble + (z.stunTimer > 0 ? Math.sin(uiTime * 30) * 0.08 : 0);
     const pogoBob = z.type === 'jack' && !z.pogoBroken ? Math.abs(Math.sin(z.anim * 8)) * 16 : 0;
     const sprite = getZombieSprite(z.type);
-    const cx = px;
+    // 受击：横向抖动 ±2px + 白闪（纯视觉）
+    const flash = (this.zFlash.get(z.uid) ?? 0) > uiTime;
+    const jitter = flash ? Math.sin(uiTime * 150 + z.uid * 1.7) * 2 : 0;
+    const cx = px + jitter;
     const by = bottom - pogoBob;
 
+    // 脚底椭圆阴影（统一落地感）
     g.save();
     g.beginPath();
-    g.ellipse(cx, py + cellH * 0.36 + 2, w * 0.34, 7, 0, 0, Math.PI * 2);
-    g.fillStyle = 'rgba(0,0,0,0.26)';
+    g.ellipse(px, py + cellH * 0.36 + 2, w * (giant ? 0.42 : 0.34), Math.max(5.5, cellH * 0.065), 0, 0, Math.PI * 2);
+    g.fillStyle = PAL.shadow;
     g.fill();
     g.restore();
 
@@ -884,6 +722,14 @@ export class Renderer {
         g.drawImage(as, ax, ay, aw, ah);
       }
     }
+    // 受击白闪：叠加绘制一次精灵（lighter 提亮）
+    if (flash && sprite) {
+      g.save();
+      g.globalAlpha = 0.6;
+      g.globalCompositeOperation = 'lighter';
+      g.drawImage(sprite, dx, dy, w, h);
+      g.restore();
+    }
     g.restore();
 
     // 减速 / 冻结覆盖层
@@ -891,19 +737,19 @@ export class Renderer {
     const bt = by - h;
     if (z.freezeTimer > 0) {
       g.save();
-      g.globalAlpha = 0.45;
-      g.fillStyle = '#9fe4ff';
+      g.globalAlpha = 0.42;
+      g.fillStyle = '#B7E8F2';
       rrPath(g, bx, bt, w * 0.84, h * 0.98, 14);
       g.fill();
       g.globalAlpha = 0.9;
-      g.strokeStyle = '#e8faff';
+      g.strokeStyle = '#E8FAFF';
       g.lineWidth = 3;
       g.stroke();
       g.restore();
     } else if (z.slowTimer > 0) {
       g.save();
       g.globalAlpha = 0.22;
-      g.fillStyle = '#7ac8ff';
+      g.fillStyle = '#9FD3E8';
       rrPath(g, bx, bt, w * 0.84, h * 0.98, 14);
       g.fill();
       g.restore();
@@ -911,8 +757,8 @@ export class Renderer {
     if (z.stunTimer > 0) {
       // 黄油定身
       g.save();
-      g.fillStyle = '#ffe27a';
-      g.strokeStyle = '#a87a1a';
+      g.fillStyle = '#FFD54F';
+      g.strokeStyle = PAL.ink;
       g.lineWidth = 2;
       g.beginPath();
       g.ellipse(cx, bt + 6, w * 0.3, 9, 0.2, 0, Math.PI * 2);
@@ -1055,12 +901,12 @@ export class Renderer {
     }
     switch (pr.kind) {
       case 'snow':
-        this.orb(g, x, y, 8, '#a8e6ff', '#3f9ac8');
+        this.orb(g, x, y, 8, '#B7E8F2', '#4A92A0');
         this.orb(g, x - 2, y - 2, 3, 'rgba(255,255,255,0.8)');
         break;
       case 'spike':
-        g.fillStyle = '#f2e07a';
-        g.strokeStyle = '#8a7a2a';
+        g.fillStyle = PAL.sun;
+        g.strokeStyle = PAL.ink;
         g.lineWidth = 1.5;
         g.beginPath();
         g.moveTo(x + 8, y);
@@ -1072,11 +918,11 @@ export class Renderer {
         g.stroke();
         break;
       case 'homing':
-        this.orb(g, x, y, 8, '#d8935a', '#6a3e18');
+        this.orb(g, x, y, 8, '#C98F55', '#7E4E24');
         this.orb(g, x - 2, y - 2, 3, 'rgba(255,255,255,0.6)');
         break;
       case 'melon':
-        this.orb(g, x, y, 12, '#3f9d4a', '#1f4a22');
+        this.orb(g, x, y, 12, '#4E9A42', '#2E5E22');
         g.strokeStyle = 'rgba(15,50,20,0.5)';
         g.lineWidth = 2.5;
         g.beginPath();
@@ -1084,7 +930,7 @@ export class Renderer {
         g.stroke();
         break;
       case 'wintermelon':
-        this.orb(g, x, y, 12, '#6fb8f0', '#2a5a8a');
+        this.orb(g, x, y, 12, '#7FB6D9', '#3F6E92');
         g.strokeStyle = 'rgba(255,255,255,0.5)';
         g.lineWidth = 2;
         g.beginPath();
@@ -1092,13 +938,13 @@ export class Renderer {
         g.stroke();
         break;
       case 'kernel':
-        this.orb(g, x, y, 6, '#f2cf4a', '#8a6a1a');
+        this.orb(g, x, y, 6, PAL.sun, '#9A7A1A');
         break;
       case 'cabbage':
-        this.orb(g, x, y, 10, '#7fbf4d', '#3a6a22');
+        this.orb(g, x, y, 10, '#8BC34A', '#4E7E2A');
         break;
       default:
-        this.orb(g, x, y, 8, '#6cc04a', '#24551f');
+        this.orb(g, x, y, 8, '#8BC34A', PAL.ink);
         this.orb(g, x - 2.5, y - 2.5, 3, 'rgba(255,255,255,0.55)');
     }
     g.restore();
@@ -1111,7 +957,7 @@ export class Renderer {
     g.fill();
     if (stroke) {
       g.strokeStyle = stroke;
-      g.lineWidth = 2;
+      g.lineWidth = 2.4;
       g.stroke();
     }
   }
@@ -1131,8 +977,8 @@ export class Renderer {
     g.ellipse(lerp(l.fromX, l.targetX, tt), l.targetY + 22, r * (0.6 + tt * 0.4), r * 0.36, 0, 0, Math.PI * 2);
     g.fill();
     g.restore();
-    const fill = kind === 'wintermelon' ? '#6fb8f0' : kind === 'melon' ? '#3f9d4a' : kind === 'kernel' ? '#f2cf4a' : '#7fbf4d';
-    const stroke = kind === 'wintermelon' ? '#2a5a8a' : kind === 'melon' ? '#1f4a22' : kind === 'kernel' ? '#8a6a1a' : '#3a6a22';
+    const fill = kind === 'wintermelon' ? '#7FB6D9' : kind === 'melon' ? '#4E9A42' : kind === 'kernel' ? PAL.sun : '#8BC34A';
+    const stroke = kind === 'wintermelon' ? '#3F6E92' : kind === 'melon' ? '#2E5E22' : kind === 'kernel' ? '#9A7A1A' : '#4E7E2A';
     g.save();
     g.translate(x, y);
     g.rotate(tt * 7);
@@ -1176,46 +1022,53 @@ export class Renderer {
 
   private drawSun(g: CanvasRenderingContext2D, s: SunEntity, alpha: number, uiTime: number): void {
     const x = lerp(s.prevX, s.x, alpha);
-    const y = lerp(s.prevY, s.y, alpha);
+    // 上下浮动 4px，周期 1s
+    const y = lerp(s.prevY, s.y, alpha) + Math.sin((uiTime + s.uid * 0.37) * Math.PI * 2) * 4;
     const fade = s.life < 2.5 ? clamp(s.life / 2.5, 0, 1) : 1;
-    const pulse = 1 + Math.sin(uiTime * 4 + s.uid) * 0.06;
-    const r = 27 * pulse;
+    const pulse = 1 + Math.sin(uiTime * 4 + s.uid) * 0.05;
+    const r = 26 * pulse;
     g.save();
     g.globalAlpha = fade;
     // 光晕
     const glow = g.createRadialGradient(x, y, r * 0.4, x, y, r * 2.3);
-    glow.addColorStop(0, 'rgba(255,232,120,0.55)');
-    glow.addColorStop(1, 'rgba(255,232,120,0)');
+    glow.addColorStop(0, 'rgba(255,213,79,0.55)');
+    glow.addColorStop(1, 'rgba(255,213,79,0)');
     g.fillStyle = glow;
     g.beginPath();
     g.arc(x, y, r * 2.3, 0, Math.PI * 2);
     g.fill();
-    // 光芒
+    // 旋转光芒
     g.save();
     g.translate(x, y);
-    g.rotate(uiTime * 0.8 + s.uid);
-    g.fillStyle = '#ffd84a';
+    g.rotate(uiTime * 0.9 + s.uid);
+    g.fillStyle = PAL.sun;
+    g.strokeStyle = PAL.ink;
+    g.lineWidth = 2;
     for (let i = 0; i < 10; i++) {
       g.rotate(Math.PI / 5);
       g.beginPath();
-      g.moveTo(r * 0.85, -4.5);
-      g.lineTo(r * 1.45, 0);
-      g.lineTo(r * 0.85, 4.5);
+      g.moveTo(r * 0.86, -4.8);
+      g.lineTo(r * 1.48, 0);
+      g.lineTo(r * 0.86, 4.8);
       g.closePath();
       g.fill();
+      g.stroke();
     }
     g.restore();
-    const core = g.createRadialGradient(x - r * 0.3, y - r * 0.3, 2, x, y, r);
-    core.addColorStop(0, '#fff8c8');
-    core.addColorStop(0.55, '#ffd84a');
-    core.addColorStop(1, '#f2a82a');
+    // 太阳本体
+    const core = g.createRadialGradient(x - r * 0.3, y - r * 0.32, 2, x, y, r);
+    core.addColorStop(0, '#FFF6C8');
+    core.addColorStop(0.55, PAL.sun);
+    core.addColorStop(1, PAL.sunDeep);
     g.fillStyle = core;
     g.beginPath();
     g.arc(x, y, r, 0, Math.PI * 2);
     g.fill();
-    g.strokeStyle = '#c8861a';
-    g.lineWidth = 2.5;
+    g.strokeStyle = '#8A5A1A';
+    g.lineWidth = 2.6;
     g.stroke();
+    // 高光
+    ellPath(g, x - r * 0.32, y - r * 0.36, r * 0.26, r * 0.16, -0.5, 'rgba(255,255,255,0.55)');
     g.restore();
   }
 
@@ -1224,11 +1077,14 @@ export class Renderer {
     const y = lerp(s.prevY, s.y, alpha);
     g.save();
     g.globalAlpha = s.life < 2.5 ? clamp(s.life / 2.5, 0, 1) : 1;
-    g.fillStyle = '#ffd84a';
+    g.fillStyle = PAL.sun;
     g.beginPath();
     g.arc(x, y, 24, 0, Math.PI * 2);
     g.fill();
-    g.fillStyle = '#fff2a8';
+    g.strokeStyle = PAL.ink;
+    g.lineWidth = 2.4;
+    g.stroke();
+    g.fillStyle = '#FFF3C2';
     g.beginPath();
     g.arc(x - 6, y - 6, 9, 0, Math.PI * 2);
     g.fill();
@@ -1263,8 +1119,8 @@ export class Renderer {
     g.ellipse(0, 14, 28, 8, 0, 0, Math.PI * 2);
     g.fill();
     const grad = g.createLinearGradient(-24, -50, 24, 10);
-    grad.addColorStop(0, '#c98e6a');
-    grad.addColorStop(1, '#8f5a40');
+    grad.addColorStop(0, '#D2A679');
+    grad.addColorStop(1, '#8B5A2B');
     g.fillStyle = grad;
     g.beginPath();
     g.moveTo(-14, -52);
@@ -1276,8 +1132,8 @@ export class Renderer {
     g.quadraticCurveTo(-30, -30, -14, -52);
     g.closePath();
     g.fill();
-    g.strokeStyle = '#4a2a1a';
-    g.lineWidth = 3;
+    g.strokeStyle = PAL.ink;
+    g.lineWidth = 2.8;
     g.stroke();
     // 罐口
     g.fillStyle = '#d8a37e';
@@ -1545,24 +1401,84 @@ export class Renderer {
     const cx = BOARD_X + BOARD_W / 2;
     const cy = 214;
     const scale = 1 + (1 - clamp(elapsed / 0.3, 0, 1)) * 0.25;
-    const color = b.kind === 'huge' ? '#ffd84a' : b.kind === 'danger' ? '#ff7a66' : b.kind === 'info' ? '#d8f2ff' : '#ffffff';
+    // 一大波：红字；危险：橙红；信息：墨绿
+    const mainColor = b.kind === 'huge' ? '#C62828' : b.kind === 'danger' ? '#D84315' : b.kind === 'info' ? PAL.ink : '#7B4A2B';
+
     g.save();
     g.globalAlpha = alpha;
     g.translate(cx, cy);
     g.scale(scale, scale);
     g.textAlign = 'center';
     g.textBaseline = 'middle';
-    g.font = 'bold 46px system-ui, "PingFang SC", "Microsoft YaHei", sans-serif';
-    g.lineWidth = 9;
-    g.strokeStyle = 'rgba(20,14,10,0.85)';
-    g.strokeText(main, 0, 0);
-    g.fillStyle = color;
-    g.fillText(main, 0, 0);
-    g.font = 'bold 20px system-ui, "PingFang SC", "Microsoft YaHei", sans-serif';
-    g.lineWidth = 5;
-    g.strokeText(sub, 0, 40);
-    g.fillStyle = 'rgba(255,255,255,0.9)';
-    g.fillText(sub, 0, 40);
+    const mainFont = 'bold 44px system-ui, "PingFang SC", "Microsoft YaHei", sans-serif';
+    const subFont = 'bold 19px system-ui, "PingFang SC", "Microsoft YaHei", sans-serif';
+    g.font = mainFont;
+    const mw = g.measureText(main).width;
+    g.font = subFont;
+    const sw = g.measureText(sub).width;
+    const pw = Math.max(300, Math.max(mw, sw) + 96);
+    const ph = 92;
+    // 木板投影
+    g.save();
+    g.globalAlpha = alpha * 0.35;
+    rrPath(g, -pw / 2 + 4, -ph / 2 + 6, pw, ph, 14);
+    g.fillStyle = '#000';
+    g.fill();
+    g.restore();
+    // 木板
+    const wood = g.createLinearGradient(0, -ph / 2, 0, ph / 2);
+    wood.addColorStop(0, PAL.woodLight);
+    wood.addColorStop(0.5, '#C39564');
+    wood.addColorStop(1, PAL.woodMid);
+    rrPath(g, -pw / 2, -ph / 2, pw, ph, 14);
+    g.fillStyle = wood;
+    g.fill();
+    g.strokeStyle = PAL.woodDeep;
+    g.lineWidth = 6;
+    g.stroke();
+    // 内侧亮边（左上）与暗边（右下）
+    rrPath(g, -pw / 2 + 6, -ph / 2 + 6, pw - 12, ph - 12, 9);
+    g.strokeStyle = 'rgba(255,240,210,0.35)';
+    g.lineWidth = 2.5;
+    g.stroke();
+    // 木纹
+    g.strokeStyle = 'rgba(94,58,26,0.22)';
+    g.lineWidth = 2;
+    for (let i = 0; i < 4; i++) {
+      const ly = -ph / 2 + 16 + i * 18;
+      g.beginPath();
+      g.moveTo(-pw / 2 + 22, ly);
+      g.quadraticCurveTo(0, ly + (i % 2 ? 4 : -4), pw / 2 - 22, ly);
+      g.stroke();
+    }
+    // 两端钉子
+    for (const nx of [-pw / 2 + 18, pw / 2 - 18]) {
+      for (const ny of [-ph / 2 + 16, ph / 2 - 16]) {
+        g.beginPath();
+        g.arc(nx, ny, 3.6, 0, Math.PI * 2);
+        g.fillStyle = '#5E3A1A';
+        g.fill();
+        g.beginPath();
+        g.arc(nx - 1, ny - 1, 1.4, 0, Math.PI * 2);
+        g.fillStyle = 'rgba(255,240,210,0.6)';
+        g.fill();
+      }
+    }
+    // 主标题（浅色描边 + 深红字）
+    g.font = mainFont;
+    g.lineWidth = 7;
+    g.lineJoin = 'round';
+    g.strokeStyle = '#FFF3D6';
+    g.strokeText(main, 0, -12);
+    g.fillStyle = mainColor;
+    g.fillText(main, 0, -12);
+    // 副标题
+    g.font = subFont;
+    g.lineWidth = 4;
+    g.strokeStyle = 'rgba(255,243,214,0.85)';
+    g.strokeText(sub, 0, 28);
+    g.fillStyle = PAL.ink;
+    g.fillText(sub, 0, 28);
     g.restore();
     void uiTime;
   }

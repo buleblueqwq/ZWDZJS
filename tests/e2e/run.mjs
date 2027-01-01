@@ -315,11 +315,21 @@ async function adventureSuite(browser, base, label, screenshots) {
   check('点击格子成功种植向日葵 (0,0)', st.plants.some((p) => p.type === 'sunflower' && p.row === 0 && p.col === 0), JSON.stringify(st.plants));
   check('种植后自动取消选中', st.selected === null);
 
+  // 美术 · 卡牌扇形冷却遮罩（--cd 随冷却递减）
+  const cdInfo = await page.evaluate(() => {
+    const mask = document.querySelector('#cards [data-card="sunflower"] .cmask');
+    return { cd: parseFloat(mask.style.getPropertyValue('--cd') || '0'), bg: getComputedStyle(mask).backgroundImage };
+  });
+  await sleep(320);
+  const cd2 = await page.evaluate(() => parseFloat(document.querySelector('#cards [data-card="sunflower"] .cmask').style.getPropertyValue('--cd') || '0'));
+  check('卡牌冷却为扇形遮罩（conic-gradient 且 --cd 递减）', /conic-gradient/.test(cdInfo.bg) && cdInfo.cd > 80 && cd2 < cdInfo.cd && cd2 > 0, `cd=${cdInfo.cd}→${cd2}`);
+
   // 非法/阳光不足提示（此时阳光 50 < 豌豆 100）
   await page.click('#cards [data-card="peashooter"]');
   await sleep(150);
   st = await getState(page);
   check('阳光不足时不会选中卡牌并给出 toast 提示', st.selected === null && (await page.locator('#toast.show').count()) === 1, await page.textContent('#toast'));
+  check('点击不可用卡牌触发左右抖动（.card.nope）', (await page.locator('#cards .card.nope').count()) === 1);
   if (screenshots) await shot(page, '04-battle.png');
 
   // 速度切换
@@ -360,6 +370,69 @@ async function adventureSuite(browser, base, label, screenshots) {
   await sleep(500);
   st = await getState(page);
   check('暂停菜单重开：逻辑时间归零、植物清空、恢复运行', st.hasBattle && st.time < 2 && st.plants.length === 0 && st.modal === 'none' && st.paused === false, `t=${st.time.toFixed(2)} plants=${st.plants.length}`);
+
+  // 美术验收（画布取色 + HUD 计算样式）：条纹草坪 / 无网格线 / 房屋与出怪口 / 暗角 / 木质种子槽 / 波次条
+  const art = await page.evaluate(() => {
+    const c = document.getElementById('game');
+    const rect = c.getBoundingClientRect();
+    const s = Math.min(rect.width / 1280, rect.height / 720);
+    const ox = (rect.width - 1280 * s) / 2, oy = (rect.height - 720 * s) / 2;
+    const dpr = c.width / rect.width;
+    const g = c.getContext('2d');
+    const avg = (x0, y0, x1, y1) => {
+      const d = g.getImageData(Math.max(0, Math.round((ox + x0 * s) * dpr)), Math.max(0, Math.round((oy + y0 * s) * dpr)), Math.max(1, Math.round((x1 - x0) * s * dpr)), Math.max(1, Math.round((y1 - y0) * s * dpr))).data;
+      let r = 0, gg = 0, b = 0, n = 0;
+      for (let i = 0; i < d.length; i += 4) { r += d[i]; gg += d[i + 1]; b += d[i + 2]; n++; }
+      return (r + gg + b) / (3 * n);
+    };
+    const rows = [0, 1, 2, 3, 4].map((r) => avg(560, 136 + r * 108 + 54 - 16, 680, 136 + r * 108 + 54 + 16));
+    const top = getComputedStyle(document.getElementById('hud-top'));
+    const card = document.querySelector('#cards .card');
+    const waveBar = document.getElementById('wave-bar');
+    return {
+      rows,
+      colEdge: avg(241, 604, 247, 640),
+      colMid: avg(270, 604, 290, 640),
+      house: avg(34, 296, 46, 306),
+      hedge: avg(1140, 330, 1160, 390),
+      left: avg(152, 172, 170, 208),
+      mid: avg(600, 172, 680, 208),
+      hudBorder: parseFloat(top.borderTopWidth),
+      hudRadius: parseFloat(top.borderTopLeftRadius),
+      hudBg: top.backgroundImage,
+      sunInHud: !!document.querySelector('#hud-top #sun-box'),
+      cardBg: card ? getComputedStyle(card).backgroundImage : '',
+      cardBorder: card ? getComputedStyle(card).borderTopColor : '',
+      maskBg: card ? getComputedStyle(card.querySelector('.cmask')).backgroundImage : '',
+      waveBarOn: !!waveBar && !waveBar.hidden && waveBar.offsetHeight > 0,
+      waveFlags: document.querySelectorAll('#wave-bar .wb-flag').length,
+      waveTotal: window.__zwdzjs.app.battle.engine.waveLabel().total,
+    };
+  });
+  check('美术 · 草坪为横向条纹（偶数行亮 / 奇数行暗，逐行交替）',
+    art.rows[0] - art.rows[1] >= 12 && art.rows[2] - art.rows[1] >= 12 && art.rows[2] - art.rows[3] >= 12 && art.rows[4] - art.rows[3] >= 12
+    && Math.abs(art.rows[0] - art.rows[2]) <= 6 && Math.abs(art.rows[1] - art.rows[3]) <= 6,
+    art.rows.map((v) => v.toFixed(1)).join(','));
+  check('美术 · 草坪不画网格线（列边界与格内亮度一致）', Math.abs(art.colEdge - art.colMid) <= 6, `edge=${art.colEdge.toFixed(1)} mid=${art.colMid.toFixed(1)}`);
+  check('美术 · 左侧房屋（暖色墙面）与右侧树篱出怪口（深色）', art.house >= 150 && art.hedge <= 110, `house=${art.house.toFixed(0)} hedge=${art.hedge.toFixed(0)}`);
+  check('美术 · 四周暗角（草坪左缘暗于草坪中部）', art.mid - art.left >= 10, `left=${art.left.toFixed(1)} mid=${art.mid.toFixed(1)}`);
+  check('美术 · 顶部种子槽木质厚框（粗边框 + 圆角 + 渐变木纹，含阳光计数器）', art.hudBorder >= 2 && art.hudRadius >= 4 && /gradient/.test(art.hudBg) && art.sunInHud, `border=${art.hudBorder} radius=${art.hudRadius}`);
+  check('美术 · 卡牌奶油底深棕描边 + 扇形冷却遮罩', /gradient/.test(art.cardBg) && /rgb\(139,\s*90,\s*43\)/.test(art.cardBorder) && /conic-gradient/.test(art.maskBg), `${art.cardBorder}`);
+  check('美术 · 底部波次进度条显示且旗标数 = 总波数', art.waveBarOn && art.waveFlags === art.waveTotal && art.waveTotal >= 2, `flags=${art.waveFlags} total=${art.waveTotal}`);
+
+  // 美术 · 僵尸受击白闪 + 命中火花（渲染层纯视觉状态，不参与逻辑）
+  const flash = await page.evaluate(async () => {
+    const b = window.__zwdzjs.app.battle;
+    const z = b.engine.spawnZombie('normal', 0, 520);
+    const frames = (n) => new Promise((res) => { let k = 0; const tick = () => (++k >= n ? res() : requestAnimationFrame(tick)); requestAnimationFrame(tick); });
+    await frames(2);
+    z.hp -= 60;
+    await frames(2);
+    const out = { flash: b.renderer.zFlash.size, sparks: b.renderer.zSparks.length };
+    z.dead = true; // 仅用于验证受击特效，测完移除，避免干扰后续快进通关
+    return out;
+  });
+  check('美术 · 僵尸受击触发白闪与命中火花', flash.flash >= 1 && flash.sparks >= 1, JSON.stringify(flash));
 
   // 重新种一棵向日葵，再通过引擎快进到胜利
   await page.click('#cards [data-card="sunflower"]');

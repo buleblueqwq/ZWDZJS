@@ -79,6 +79,7 @@ interface Battle {
     sunVal: HTMLElement;
     sunBox: HTMLElement;
     waveInfo: HTMLElement;
+    waveBar: HTMLElement;
     speedBtn: HTMLButtonElement;
     shovelBtn: HTMLButtonElement;
     pauseBtn: HTMLButtonElement;
@@ -94,6 +95,7 @@ interface Battle {
   lowFps: number;
   lastSun: number;
   lastWaveStr: string;
+  lastWaveBarKey: string;
   lastHint: string;
   lastSpeed: number;
   cardOrder: string[];
@@ -124,6 +126,18 @@ function sunSvg(): string {
     rays += `<line x1="${16 + Math.cos(a) * 10}" y1="${16 + Math.sin(a) * 10}" x2="${16 + Math.cos(a) * 14.5}" y2="${16 + Math.sin(a) * 14.5}" stroke="#ffd84a" stroke-width="2.6" stroke-linecap="round"/>`;
   }
   return `<svg class="sun-svg" viewBox="0 0 32 32" aria-hidden="true" focusable="false">${rays}<circle cx="16" cy="16" r="8" fill="#ffd84a" stroke="#c8861a" stroke-width="2"/><circle cx="13.5" cy="13.5" r="2.6" fill="#fff6c8"/></svg>`;
+}
+
+/** 内联 SVG 铲子图标：斜 45°，金属头 + 木柄 + 深色描边 */
+function shovelSvg(): string {
+  return `<svg class="shovel-svg" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+    <g transform="rotate(45 16 16)" stroke="#2E3B1F" stroke-width="1.6" stroke-linejoin="round">
+      <rect x="13.6" y="2.4" width="4.8" height="4" rx="1.6" fill="#8B5A2B"/>
+      <rect x="14.6" y="5.6" width="2.8" height="12.8" rx="1.2" fill="#D2A679"/>
+      <path d="M10.4 17.6H21.6L20 26.4Q19.4 29.2 16 29.6Q12.6 29.2 12 26.4Z" fill="#B0BEC5"/>
+      <path d="M12.4 19.2V25.6" fill="none" stroke="#E8F0F2" stroke-width="1.2" stroke-linecap="round"/>
+    </g>
+  </svg>`;
 }
 
 function clamp(v: number, a: number, b: number): number {
@@ -1181,17 +1195,18 @@ export class App {
           <canvas id="game" aria-label="${esc(L('战场', 'Battlefield'))}"></canvas>
           <div id="hud">
             <div id="hud-top">
-              <div id="sun-box" class="pill sun" ${cfg.mode === 'vasebreaker' ? 'hidden' : ''} title="${esc(cfg.mode === 'izombie' ? L('僵尸阳光', 'Zombie sun') : L('阳光', 'Sun'))}">
+              <div id="sun-box" class="sun-box" ${cfg.mode === 'vasebreaker' ? 'hidden' : ''} title="${esc(cfg.mode === 'izombie' ? L('僵尸阳光', 'Zombie sun') : L('阳光', 'Sun'))}">
                 <span class="sun-ico" aria-hidden="true">${cfg.mode === 'izombie' ? '<span class="zi-ico">尸</span>' : sunSvg()}</span><b id="sun-val">0</b>
               </div>
               <div id="cards" role="toolbar" aria-label="${esc(L('卡槽', 'Seed cards'))}"></div>
               <div id="hud-right">
-                <div id="wave-info" class="pill"></div>
+                <div id="wave-info" class="plaque"></div>
                 <button id="btn-speed" class="hbtn" type="button" title="${esc(L('切换速度 (F)', 'Toggle speed (F)'))}">1×</button>
-                ${isPlantMode ? `<button id="btn-shovel" class="hbtn" type="button" title="${esc(L('铲子 (S)', 'Shovel (S)'))}">${esc(L('铲子', 'Shovel'))}</button>` : ''}
+                ${isPlantMode ? `<button id="btn-shovel" class="hbtn icon" type="button" title="${esc(L('铲子 (S)', 'Shovel (S)'))}">${shovelSvg()}<span id="shovel-label">${esc(L('铲子', 'Shovel'))}</span></button>` : ''}
                 <button id="btn-pause" class="hbtn" type="button" title="${esc(L('暂停 (空格)', 'Pause (Space)'))}">${esc(L('暂停', 'Pause'))}</button>
               </div>
             </div>
+            <div id="wave-bar" class="wave-bar" hidden aria-hidden="true"></div>
             <div id="hint-bar" class="hint-bar" hidden><span id="hint-text"></span></div>
             <div id="toast" class="toast" role="status" aria-live="polite"></div>
             <div id="sr-status" class="sr-only" aria-live="polite"></div>
@@ -1221,6 +1236,7 @@ export class App {
       sunVal: qs<HTMLElement>(this.root, '#sun-val')!,
       sunBox: qs<HTMLElement>(this.root, '#sun-box')!,
       waveInfo: qs<HTMLElement>(this.root, '#wave-info')!,
+      waveBar: qs<HTMLElement>(this.root, '#wave-bar')!,
       speedBtn: qs<HTMLButtonElement>(this.root, '#btn-speed')!,
       shovelBtn: qs<HTMLButtonElement>(this.root, '#btn-shovel') ?? (null as unknown as HTMLButtonElement),
       pauseBtn: qs<HTMLButtonElement>(this.root, '#btn-pause')!,
@@ -1236,7 +1252,7 @@ export class App {
       cfg, engine, renderer, acc: 0, lastTs: 0, speed: this.save.settings.speed === 2 ? 2 : 1,
       selected: null, shovel: false, aimUid: null, hover: null, particles: [], shake: 0,
       paused: false, modal: 'none', raf: 0, ended: false, cards: new Map(), hud,
-      fpsFrames: 0, fpsTime: 0, lowFps: 0, lastSun: -1, lastWaveStr: '', lastHint: '', lastSpeed: 0,
+      fpsFrames: 0, fpsTime: 0, lowFps: 0, lastSun: -1, lastWaveStr: '', lastWaveBarKey: '', lastHint: '', lastSpeed: 0,
       cardOrder: [],
     };
     this.battle = b;
@@ -1576,6 +1592,17 @@ export class App {
     }, ms);
   }
 
+  /** 卡牌不可用/种植失败时左右抖动 2px，给出即时反馈 */
+  private shakeCard(id: string): void {
+    const ref = this.battle?.cards.get(id);
+    if (!ref) return;
+    const el = ref.root;
+    el.classList.remove('nope');
+    void el.offsetWidth;
+    el.classList.add('nope');
+    window.setTimeout(() => el.classList.remove('nope'), 430);
+  }
+
   // -------------------------------------------------------------------------
   // HUD 刷新
   // -------------------------------------------------------------------------
@@ -1621,7 +1648,8 @@ export class App {
       ref.root.classList.toggle('empty', count === 0);
       ref.root.setAttribute('aria-pressed', selected ? 'true' : 'false');
       const ratio = clamp(cd / cdMax, 0, 1);
-      ref.mask.style.height = `${(ratio * 100).toFixed(1)}%`;
+      // 扇形冷却：conic-gradient 由 --cd 驱动，从 12 点方向顺时针填充遮罩
+      ref.mask.style.setProperty('--cd', `${(ratio * 100).toFixed(1)}%`);
       const cdStr = cd > 0.05 ? String(Math.ceil(cd)) : '';
       if (ref.cdText.textContent !== cdStr) ref.cdText.textContent = cdStr;
       const badge = selected ? '✓' : count === 0 ? '×' : !ready ? '' : !afford ? '!' : '';
@@ -1652,6 +1680,28 @@ export class App {
       b.lastWaveStr = waveStr;
       hud.waveInfo.textContent = waveStr;
     }
+    // 波次进度条（仅有限波次的关卡：冒险 / 迷你游戏且总波数 ≥ 2）
+    const wlBar = eng.mode === 'adventure' || eng.mode === 'minigame' ? eng.waveLabel() : null;
+    if (wlBar && wlBar.total >= 2) {
+      const total = Math.max(1, wlBar.total);
+      const cur = clamp(wlBar.current, 0, total);
+      const key = `${total}:${cur}`;
+      if (force || key !== b.lastWaveBarKey) {
+        b.lastWaveBarKey = key;
+        hud.waveBar.hidden = false;
+        const p = clamp(cur / total, 0, 1);
+        let flags = '';
+        for (let i = 1; i <= total; i++) {
+          const cls = i < cur ? 'done' : i === cur ? 'cur' : 'rest';
+          flags += `<i class="wb-flag ${cls}" style="left:${((i / total) * 100).toFixed(2)}%"></i>`;
+        }
+        hud.waveBar.innerHTML = `<div class="wb-fill" style="width:calc((100% - var(--u) * 2) * ${p.toFixed(4)})"></div>${flags}`;
+      }
+    } else if (b.lastWaveBarKey !== 'none') {
+      b.lastWaveBarKey = 'none';
+      hud.waveBar.hidden = true;
+      hud.waveBar.innerHTML = '';
+    }
     // 速度按钮
     if (force || b.speed !== b.lastSpeed) {
       b.lastSpeed = b.speed;
@@ -1663,7 +1713,8 @@ export class App {
     if (hud.shovelBtn) {
       hud.shovelBtn.classList.toggle('on', b.shovel);
       hud.shovelBtn.setAttribute('aria-pressed', b.shovel ? 'true' : 'false');
-      hud.shovelBtn.textContent = b.shovel ? L('铲子 ✓', 'Shovel ✓') : L('铲子', 'Shovel');
+      const lbl = qs<HTMLElement>(hud.shovelBtn, '#shovel-label');
+      if (lbl) lbl.textContent = b.shovel ? L('铲子 ✓', 'Shovel ✓') : L('铲子', 'Shovel');
     }
     // 提示栏
     let hint = '';
@@ -1747,6 +1798,7 @@ export class App {
         b.selected = null;
       } else {
         if (res.reason !== 'cooldown' && res.reason !== 'sun') this.sfx('invalid');
+        this.shakeCard(b.selected);
         this.toast(this.failText(res.reason));
       }
       return;
@@ -1808,6 +1860,7 @@ export class App {
         b.selected = null;
       } else {
         this.sfx('invalid');
+        this.shakeCard(b.selected);
         this.toast(this.failText(res.reason));
       }
       return;
@@ -1838,16 +1891,19 @@ export class App {
       if (!sc) return;
       if (sc.count <= 0) {
         this.sfx('invalid');
+        this.shakeCard(id);
         this.toast(L('这种僵尸已经用完了', 'No more of that zombie'));
         return;
       }
       if (sc.cooldownLeft > 1e-6) {
         this.sfx('invalid');
+        this.shakeCard(id);
         this.toast(L('这张卡牌还在冷却', 'That card is still cooling down'));
         return;
       }
       if (eng.zombieSun + 1e-6 < sc.cost) {
         this.sfx('invalid');
+        this.shakeCard(id);
         this.toast(L('僵尸阳光不足', 'Not enough zombie sun'));
         return;
       }
@@ -1861,11 +1917,13 @@ export class App {
     if (!def) return;
     if (eng.getCooldown(id) > 1e-6) {
       this.sfx('invalid');
+      this.shakeCard(id);
       this.toast(L('这张卡牌还在冷却', 'That card is still cooling down'));
       return;
     }
     if (eng.sun + 1e-6 < def.cost) {
       this.sfx('invalid');
+      this.shakeCard(id);
       this.toast(L('阳光不足', 'Not enough sun'));
       return;
     }
@@ -1937,6 +1995,7 @@ export class App {
           const res = eng.summonZombie(id, cell.row, cell.col);
           if (!res.ok) {
             this.sfx('invalid');
+            this.shakeCard(id);
             this.toast(this.failText(res.reason));
           } else if (this.save.settings.quality === 'low') {
             this.sfx('summon');
@@ -1946,6 +2005,7 @@ export class App {
         const res = eng.plant(id, cell.row, cell.col);
         if (!res.ok) {
           this.sfx('invalid');
+          this.shakeCard(id);
           this.toast(this.failText(res.reason));
         }
       }
