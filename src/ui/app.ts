@@ -1545,6 +1545,9 @@ export class App {
       case 'jumpBlocked':
         this.burst(b, ev.x ?? 0, ev.y ?? 0, '#c8b08a', 6, 80);
         break;
+      case 'hit':
+        this.sfx('hit');
+        break;
       default:
         break;
     }

@@ -1,15 +1,15 @@
 # 端到端（E2E）测试记录
 
-- 生成时间：2027-01-01T06:21:35.263Z（UTC）
+- 生成时间：2027-01-01T06:27:38.580Z（UTC）
 - 测试对象：`dist/` 以 GitHub Pages 项目站点形式挂载在 `/ZWDZJS/` 子路径（本地静态服务器，无后端）
 - 浏览器版本：chromium 156.0.8078.4；firefox 162.0.1；webkit 27.2
 - 结果：**299/299 项通过，0 项失败**
-- 构建产物体积：JS+CSS 原始 289.9 KB，gzip 后 87.4 KB
+- 构建产物体积：JS+CSS 原始 290.0 KB，gzip 后 87.4 KB
 
 | 资源 | 原始大小 | gzip |
 | --- | ---: | ---: |
 | `assets/index-CBHCIh2w.css` | 23.2 KB | 5.7 KB |
-| `assets/index-D3aJDsrV.js` | 266.7 KB | 81.7 KB |
+| `assets/index-CpjnrmWr.js` | 266.8 KB | 81.7 KB |
 
 ## 检查明细
 

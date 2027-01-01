@@ -7,7 +7,7 @@
 export type SfxName =
   | 'click' | 'collect' | 'plant' | 'shovel' | 'invalid' | 'explosion' | 'mower'
   | 'chomp' | 'freeze' | 'cannon' | 'cannonReady' | 'vase' | 'summon' | 'wake'
-  | 'win' | 'lose' | 'wave' | 'huge' | 'armor' | 'steal' | 'ui';
+  | 'win' | 'lose' | 'wave' | 'huge' | 'armor' | 'steal' | 'ui' | 'hit';
 
 export type MusicTheme = 'menu' | 'day' | 'night' | 'roof' | 'endless' | null;
 
@@ -135,7 +135,8 @@ export class AudioManager {
       switch (name) {
         case 'click': case 'ui': this.tone(660, 0.06, 'triangle', 0.16, 520); break;
         case 'collect': this.tone(880, 0.1, 'sine', 0.28, 1320); this.tone(1320, 0.09, 'sine', 0.14, 1760, 0.05); break;
-        case 'plant': this.tone(300, 0.09, 'sine', 0.3, 480); this.noise(0.08, 0.12, 700); break;
+        case 'plant': this.tone(220, 0.1, 'sine', 0.3, 330); this.noise(0.08, 0.12, 700); break;
+        case 'hit': this.tone(660, 0.045, 'triangle', 0.13, 480); break;
         case 'shovel': this.noise(0.12, 0.25, 900); this.tone(220, 0.1, 'triangle', 0.2, 140); break;
         case 'invalid': this.tone(190, 0.12, 'square', 0.16, 130); break;
         case 'explosion': this.noise(0.45, 0.6, 500, 1.2); this.tone(90, 0.4, 'sine', 0.5, 40); break;
